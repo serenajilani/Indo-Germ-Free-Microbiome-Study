@@ -1,1 +1,167 @@
 
+# ==============================================================================
+# 16S rRNA QIIME 2 Amplicon Analysis Pipeline
+# Environment: qiime2-amplicon-2024.10
+# Run this script from your working directory containing your inputs.
+# ==============================================================================
+
+# Activate QIIME 2 environment before running (or run in terminal first):
+# conda activate qiime2-amplicon-2024.10
+
+# Parameters 
+MANIFEST="manifest.DR.tsv"
+METADATA="sample-metadata-cleaned.tsv"
+CLASSIFIER="gg-13-8-99-515-806-nb-classifier.qza"
+CLASSIFIER_URL="https://moving-pictures-tutorial.readthedocs.io/en/latest/data/moving-pictures/gg-13-8-99-515-806-nb-classifier.qza"
+
+# DADA2 truncation lengths chosen from the demux quality plot where Q < 25
+# (Figaro was not used)
+TRUNC_F=185
+TRUNC_R=137
+THREADS=4
+
+TAX_INCLUDE="p__"
+TAX_EXCLUDE="p__;,Chloroplast,Mitochondria"
+SAMPLING_DEPTH=49022
+GROUP_COL="Group"
+
+# 1. Import paired-end reads and summarize quality
+qiime tools import \
+  --type 'SampleData[PairedEndSequencesWithQuality]' \
+  --input-path "$MANIFEST" \
+  --output-path paired-end-demux.DR.qza \
+  --input-format PairedEndFastqManifestPhred33V2
+
+qiime demux summarize \
+  --i-data paired-end-demux.DR.qza \
+  --o-visualization demux.DR.qzv
+
+# 2. Denoise with DADA2
+qiime dada2 denoise-paired \
+  --i-demultiplexed-seqs paired-end-demux.DR.qza \
+  --p-trunc-len-f "$TRUNC_F" \
+  --p-trunc-len-r "$TRUNC_R" \
+  --p-n-threads "$THREADS" \
+  --o-table table.DR.qza \
+  --o-representative-sequences rep-seqs.DR.qza \
+  --o-denoising-stats stats.DR.qza
+
+qiime metadata tabulate \
+  --m-input-file stats.DR.qza \
+  --o-visualization denoising-stats-summ.DR.qzv
+
+qiime feature-table summarize \
+  --i-table table.DR.qza \
+  --m-sample-metadata-file "$METADATA" \
+  --o-visualization table.DR.qzv
+
+qiime feature-table tabulate-seqs \
+  --i-data rep-seqs.DR.qza \
+  --o-visualization rep-seqs.DR.qzv
+
+# 3. Assign taxonomy
+if [[ ! -f "$CLASSIFIER" ]]; then
+  wget -O "$CLASSIFIER" "$CLASSIFIER_URL"
+fi
+
+qiime feature-classifier classify-sklearn \
+  --i-classifier "$CLASSIFIER" \
+  --i-reads rep-seqs.DR.qza \
+  --p-n-jobs "$THREADS" \
+  --o-classification taxonomy.DR.qza
+
+qiime metadata tabulate \
+  --m-input-file taxonomy.DR.qza \
+  --o-visualization taxonomy.DR.qzv
+
+# 4. Build phylogenetic tree
+qiime phylogeny align-to-tree-mafft-fasttree \
+  --i-sequences rep-seqs.DR.qza \
+  --p-n-threads "$THREADS" \
+  --o-alignment aligned-rep-seqs.DR.qza \
+  --o-masked-alignment masked-aligned-rep-seqs.DR.qza \
+  --o-tree unrooted-tree.DR.qza \
+  --o-rooted-tree rooted-tree.DR.qza
+
+# 5. Filter taxa, rarefy, and generate taxonomic barplot
+qiime taxa filter-table \
+  --i-table table.DR.qza \
+  --i-taxonomy taxonomy.DR.qza \
+  --p-mode contains \
+  --p-include "$TAX_INCLUDE" \
+  --p-exclude "$TAX_EXCLUDE" \
+  --o-filtered-table table-filtered-taxa.DR.qza
+
+qiime feature-table summarize \
+  --i-table table-filtered-taxa.DR.qza \
+  --m-sample-metadata-file "$METADATA" \
+  --o-visualization table-filtered-taxa.DR.qzv
+
+qiime feature-table rarefy \
+  --i-table table-filtered-taxa.DR.qza \
+  --p-sampling-depth "$SAMPLING_DEPTH" \
+  --o-rarefied-table table-rarefied.DR.qza
+
+qiime taxa barplot \
+  --i-table table-filtered-taxa.DR.qza \
+  --i-taxonomy taxonomy.DR.qza \
+  --m-metadata-file "$METADATA" \
+  --o-visualization taxa-bar-plots-DR.qzv
+
+# 6. Beta diversity and PERMANOVA
+# Switch --i-table to table-rarefied.DR.qza if using rarefied counts for beta diversity
+qiime diversity beta-phylogenetic \
+  --i-table table-filtered-taxa.DR.qza \
+  --i-phylogeny rooted-tree.DR.qza \
+  --p-metric unweighted_unifrac \
+  --p-n-jobs "$THREADS" \
+  --o-distance-matrix unweighted-unifrac.DR.qza
+
+qiime diversity pcoa \
+  --i-distance-matrix unweighted-unifrac.DR.qza \
+  --o-pcoa unweighted-unifrac-pcoa.DR.qza
+
+qiime emperor plot \
+  --i-pcoa unweighted-unifrac-pcoa.DR.qza \
+  --m-metadata-file "$METADATA" \
+  --o-visualization unweighted-unifrac-emperor.DR.qzv
+
+qiime diversity beta \
+  --i-table table-filtered-taxa.DR.qza \
+  --p-metric braycurtis \
+  --p-n-jobs "$THREADS" \
+  --o-distance-matrix braycurtis-distance.DR.qza
+
+qiime diversity pcoa \
+  --i-distance-matrix braycurtis-distance.DR.qza \
+  --o-pcoa braycurtis-pcoa.DR.qza
+
+qiime emperor plot \
+  --i-pcoa braycurtis-pcoa.DR.qza \
+  --m-metadata-file "$METADATA" \
+  --o-visualization braycurtis-emperor.DR.qzv
+
+qiime diversity beta-group-significance \
+  --i-distance-matrix braycurtis-distance.DR.qza \
+  --m-metadata-file "$METADATA" \
+  --m-metadata-column "$GROUP_COL" \
+  --p-method permanova \
+  --p-pairwise \
+  --o-visualization braycurtis-beta-significance.DR.qzv
+
+# 7. Export tables for downstream R analysis
+qiime tools export \
+  --input-path table-filtered-taxa.DR.qza \
+  --output-path exported
+
+biom convert \
+  -i exported/feature-table.biom \
+  -o feature-table-gg2.tsv \
+  --to-tsv
+
+tail -n +2 feature-table-gg2.tsv > temp.tsv
+mv temp.tsv feature-table-gg2.tsv
+
+qiime tools export \
+  --input-path taxonomy.DR.qza \
+  --output-path taxonomy-exported
