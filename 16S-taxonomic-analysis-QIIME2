@@ -2,7 +2,6 @@
 # ==============================================================================
 # 16S rRNA QIIME 2 Amplicon Analysis Pipeline
 # Environment: qiime2-amplicon-2024.10
-# Run this script from your working directory containing your inputs.
 # ==============================================================================
 
 # Activate QIIME 2 environment before running:
