@@ -303,7 +303,7 @@ if (file.exists(jaccard_qza_path)) {
   meta_j <- metadata_clean[match(common_j, metadata_clean$sample_id), , drop = FALSE]
   rownames(meta_j) <- meta_j$sample_id
 
-  # Global and pairwise PERMANOVA on Jaccard distances
+  # PERMANOVA on Jaccard distances
   print(adonis2(jac_dist ~ Group, data = meta_j, permutations = permutations))
   print(run_pairwise_permanova(jac_mat, meta_j, permutations))
 
@@ -370,7 +370,7 @@ if (file.exists(wunifrac_qza_path)) {
   meta_wu <- metadata_clean[match(common_wu, metadata_clean$sample_id), , drop = FALSE]
   rownames(meta_wu) <- meta_wu$sample_id
 
-  # Global and pairwise PERMANOVA on Weighted UniFrac distances
+  # PERMANOVA on Weighted UniFrac distances
   print(adonis2(wu_dist ~ Group, data = meta_wu, permutations = permutations))
   print(run_pairwise_permanova(wu_mat, meta_wu, permutations))
 
@@ -429,7 +429,7 @@ if (file.exists(bray_qza_path)) {
   meta_bc <- metadata_clean[match(common_bc, metadata_clean$sample_id), , drop = FALSE]
   rownames(meta_bc) <- meta_bc$sample_id
 
-  # Global and pairwise PERMANOVA on Bray-Curtis distances
+  #  PERMANOVA on Bray-Curtis distances
   print(adonis2(bray_dist ~ Group, data = meta_bc, permutations = permutations))
   print(run_pairwise_permanova(bray_mat, meta_bc, permutations))
 
@@ -479,7 +479,7 @@ if (file.exists(bray_qza_path)) {
 
 #################### PRESENCE/ABSENCE ENGRAFTMENT ##############################
 
-# Load donor-recipient pairing metadata and define recipient groups
+# Loading donor-recipient pairing metadata and define recipient groups
 donor_rec_meta_path <- "metadata/sample-metadata-donor-recipient.tsv"
 recipient_groups    <- c("Indo-Immigrant", "Indo-Canadian")
 
