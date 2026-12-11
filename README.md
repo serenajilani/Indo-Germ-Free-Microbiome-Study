@@ -21,8 +21,6 @@ Pipeline components covered:
 4. Beta diversity ordination (PCoA with 95% confidence ellipses) and global and pairwise PERMANOVA (vegan::adonis2) for Jaccard dissimilarity, Weighted UniFrac, and Bray-Curtis distances.
 5. Presence/absence donor-recipient engraftment analysis across taxonomic levels (Phylum/L2, Genus/L6, Species/L7), quantifying the proportion of donor taxa detected in matched recipients.
 6. PICRUSt2 unstratified pathway abundance testing between recipient groups using Wilcoxon rank-sum tests with false discovery rate (FDR) correction.
-   
-## Repository Structure
 
 ## Repository Inputs & Outputs
 
