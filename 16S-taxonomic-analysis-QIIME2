@@ -5,7 +5,7 @@
 # Run this script from your working directory containing your inputs.
 # ==============================================================================
 
-# Activate QIIME 2 environment before running (or run in terminal first):
+# Activate QIIME 2 environment before running:
 # conda activate qiime2-amplicon-2024.10
 
 # Parameters 
@@ -109,7 +109,7 @@ qiime taxa barplot \
   --o-visualization taxa-bar-plots-DR.qzv
 
 # 6. Beta diversity and PERMANOVA
-# Switch --i-table to table-rarefied.DR.qza if using rarefied counts for beta diversity
+
 qiime diversity beta-phylogenetic \
   --i-table table-filtered-taxa.DR.qza \
   --i-phylogeny rooted-tree.DR.qza \
