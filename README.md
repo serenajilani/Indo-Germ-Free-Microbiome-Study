@@ -17,7 +17,7 @@ Pipeline components covered:
 
 1. QIIME 2 (v2024.10) amplicon processing, Greengenes taxonomic classification, phylogenetic tree construction, and export of feature tables, taxonomic tables, and distance matrices.
 2. phyloseq object construction and taxonomic cleaning (formatting resolved species names and labeling unresolved lower ranks relative to their lowest assigned rank).
-3. Alpha diversity analysis (Shannon diversity index, Pielou's evenness, and Observed features) on unrarefied counts with Kruskal-Wallis tests and Benjamini-Hochberg (BH) multiple-testing adjustment.
+3. Alpha diversity analysis (Shannon diversity index, Pielou's evenness, and Observed features) with Kruskal-Wallis tests 
 4. Beta diversity ordination (PCoA with 95% confidence ellipses) and global and pairwise PERMANOVA (vegan::adonis2) for Jaccard dissimilarity, Weighted UniFrac, and Bray-Curtis distances.
 5. Presence/absence donor-recipient engraftment analysis across taxonomic levels (Phylum/L2, Genus/L6, Species/L7), quantifying the proportion of donor taxa detected in matched recipients.
 6. PICRUSt2 unstratified pathway abundance testing between recipient groups using Wilcoxon rank-sum tests with false discovery rate (FDR) correction.
