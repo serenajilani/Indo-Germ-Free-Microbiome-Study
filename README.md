@@ -6,7 +6,7 @@ Reproducible QIIME 2 (v2024.10) and R (phyloseq, vegan, ggpubr) workflow for 16S
 
 ## Overview
 
-This workflow analyzes unrarefied 16S rRNA amplicon data across four cohort groups:
+This workflow analyzes 16S rRNA amplicon data across four cohort groups:
 
 * Indo-Immigrant Donor
 * Indo-Immigrant
