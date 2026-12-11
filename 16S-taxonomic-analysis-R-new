@@ -1,0 +1,784 @@
+################################################################################
+################################   R STUDIO    #################################
+################################################################################
+
+##### SESSION INFO #####
+# R Version: 4.3.2 
+
+# Load required R packages
+suppressPackageStartupMessages({
+  library(phyloseq)
+  library(ape)
+  library(qiime2R)
+  library(vegan)
+  library(ggpubr)
+  library(purrr)
+  library(tidyverse)
+})
+
+# Helper to standardize sample ID columns into `sample_id`
+normalize_sample_id_col <- function(df) {
+  id_candidates <- c(
+    "sample_id", "SampleID", "sample-id", "sample.id",
+    "sample_name", "sample.name", "#SampleID", "X.SampleID", "sampleID"
+  )
+  id_col <- intersect(id_candidates, colnames(df))[1]
+  if (is.na(id_col) || length(id_col) == 0) {
+    stop("No sample ID column found. Available columns: ", paste(colnames(df), collapse = ", "))
+  }
+  df %>%
+    mutate(sample_id = trimws(as.character(.data[[id_col]])))
+}
+
+######################### TAXONOMY & PHYLOSEQ FILE #############################
+
+# Paths and group settings for taxonomy cleaning and phyloseq construction
+otu_path      <- "results/feature-table-gg2.tsv"
+tax_path      <- "results/taxonomy-exported/taxonomy.tsv"
+tree_path     <- "results/tree-exported/tree.nwk"
+metadata_path <- "metadata/sample-metadata-cleaned.tsv"
+out_dir       <- "results/r_outputs"
+
+group_levels <- c(
+  "Indo-Immigrant Donor",
+  "Indo-Immigrant",
+  "Indo-Canadian Donor",
+  "Indo-Canadian"
+)
+
+group_labels <- c(
+  "Indo-Immigrant Donor" = "Indo-Immigrant Donors",
+  "Indo-Immigrant"       = "Indo-Immigrant Recipients",
+  "Indo-Canadian Donor"  = "Indo-Canadian Donors",
+  "Indo-Canadian"        = "Indo-Canadian Recipients"
+)
+
+group_colors <- c(
+  "Indo-Immigrant Donor" = "#4DBBD5FF",
+  "Indo-Immigrant"       = "#00A087FF",
+  "Indo-Canadian Donor"  = "#E64B35FF",
+  "Indo-Canadian"        = "#F39B7FFF"
+)
+
+dir.create(out_dir, recursive = TRUE, showWarnings = FALSE)
+
+# Load exported QIIME 2 feature table and taxonomy table
+otu <- read.table(
+  file = otu_path,
+  sep = "\t",
+  header = TRUE,
+  row.names = 1,
+  check.names = FALSE,
+  comment.char = ""
+)
+
+taxonomy <- read.table(
+  file = tax_path,
+  sep = "\t",
+  header = TRUE,
+  row.names = 1,
+  comment.char = "",
+  stringsAsFactors = FALSE
+)
+
+# Split taxonomy strings and strip Greengenes rank prefixes
+tax_split <- taxonomy %>%
+  select(Taxon) %>%
+  separate(
+    Taxon,
+    into = c("Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species"),
+    sep = ";\\s*",
+    fill = "right"
+  )
+
+tax.clean <- data.frame(
+  row.names = rownames(tax_split),
+  Kingdom   = str_replace(tax_split$Kingdom, "^k__", ""),
+  Phylum    = str_replace(tax_split$Phylum,  "^p__", ""),
+  Class     = str_replace(tax_split$Class,   "^c__", ""),
+  Order     = str_replace(tax_split$Order,   "^o__", ""),
+  Family    = str_replace(tax_split$Family,  "^f__", ""),
+  Genus     = str_replace(tax_split$Genus,   "^g__", ""),
+  Species   = str_replace(tax_split$Species, "^s__", ""),
+  stringsAsFactors = FALSE
+)
+
+tax.clean[is.na(tax.clean)] <- ""
+tax.clean[tax.clean == "__"] <- ""
+
+# Fill missing lower ranks with "Unclassified <parent>" and format species names
+for (i in seq_len(nrow(tax.clean))) {
+  if (tax.clean$Species[i] != "") {
+    tax.clean$Species[i] <- paste(tax.clean$Genus[i], tax.clean$Species[i], sep = " ")
+  } else if (tax.clean$Phylum[i] == "") {
+    tax.clean[i, 2:7] <- paste("Unclassified", tax.clean$Kingdom[i], sep = " ")
+  } else if (tax.clean$Class[i] == "") {
+    tax.clean[i, 3:7] <- paste("Unclassified", tax.clean$Phylum[i], sep = " ")
+  } else if (tax.clean$Order[i] == "") {
+    tax.clean[i, 4:7] <- paste("Unclassified", tax.clean$Class[i], sep = " ")
+  } else if (tax.clean$Family[i] == "") {
+    tax.clean[i, 5:7] <- paste("Unclassified", tax.clean$Order[i], sep = " ")
+  } else if (tax.clean$Genus[i] == "") {
+    tax.clean[i, 6:7] <- paste("Unclassified", tax.clean$Family[i], sep = " ")
+  } else {
+    tax.clean$Species[i] <- paste("Unclassified", tax.clean$Genus[i], sep = " ")
+  }
+}
+
+# Load metadata and assemble the phyloseq object `ps`
+metadata_clean <- read.delim(
+  file = metadata_path,
+  sep = "\t",
+  header = TRUE,
+  check.names = FALSE,
+  stringsAsFactors = FALSE
+) %>%
+  normalize_sample_id_col()
+
+if ("Group" %in% colnames(metadata_clean)) {
+  metadata_clean$Group <- factor(trimws(metadata_clean$Group), levels = group_levels)
+}
+
+meta_ps <- metadata_clean
+rownames(meta_ps) <- meta_ps$sample_id
+
+OTU    <- otu_table(as.matrix(otu), taxa_are_rows = TRUE)
+TAX    <- tax_table(as.matrix(tax.clean))
+TAX    <- TAX[match(rownames(OTU), rownames(TAX)), ]
+SAMPLE <- sample_data(meta_ps)
+TREE   <- read.tree(file = tree_path)
+
+ps <- phyloseq(OTU, TAX, SAMPLE, TREE)
+
+########################## ALPHA DIVERSITY ANALYSIS ############################
+
+# Compute Shannon diversity, Observed richness, and Pielou's evenness on `ps`
+richness_data <- estimate_richness(ps, measures = c("Shannon", "Observed")) %>%
+  as.data.frame()
+richness_data$Sample <- gsub("^X", "", rownames(richness_data))
+richness_data$Pielou_Evenness <- ifelse(
+  richness_data$Observed > 1,
+  richness_data$Shannon / log(richness_data$Observed),
+  NA_real_
+)
+
+sample_meta_df <- data.frame(sample_data(ps), stringsAsFactors = FALSE)
+sample_meta_df$Sample <- gsub("^X", "", rownames(sample_meta_df))
+
+richness_df <- left_join(richness_data, sample_meta_df, by = "Sample") %>%
+  filter(!is.na(Shannon), !is.na(Observed))
+richness_df$Group <- factor(trimws(richness_df$Group), levels = group_levels)
+
+write.csv(richness_df, file.path(out_dir, "alpha_diversity_metrics.csv"), row.names = FALSE)
+
+# Pairwise Kruskal-Wallis comparisons with BH adjustment and alpha diversity plots
+cmp_list <- list(
+  c("Indo-Immigrant Donor", "Indo-Immigrant"),
+  c("Indo-Canadian Donor",  "Indo-Canadian"),
+  c("Indo-Immigrant Donor", "Indo-Canadian Donor"),
+  c("Indo-Immigrant",       "Indo-Canadian"),
+  c("Indo-Immigrant Donor", "Indo-Canadian")
+)
+
+run_pairwise_kw <- function(df, metric_col, comparisons) {
+  df_clean <- df[!is.na(df[[metric_col]]) & !is.na(df$Group), , drop = FALSE]
+  y_top    <- max(df_clean[[metric_col]], na.rm = TRUE)
+  y_range  <- diff(range(df_clean[[metric_col]], na.rm = TRUE))
+  if (y_range == 0) y_range <- 1
+
+  res <- do.call(rbind, lapply(comparisons, function(pair) {
+    df_pair <- df_clean[df_clean$Group %in% pair, , drop = FALSE]
+    df_pair$Group <- droplevels(df_pair$Group)
+    pval <- kruskal.test(df_pair[[metric_col]] ~ df_pair$Group)$p.value
+    data.frame(group1 = pair[1], group2 = pair[2], p = pval, stringsAsFactors = FALSE)
+  }))
+
+  res$p.adj      <- p.adjust(res$p, method = "BH")
+  res$label      <- format.pval(res$p.adj, digits = 3, eps = 0.001)
+  res$y.position <- (y_top + 0.08 * y_range) + (seq_len(nrow(res)) - 1) * (0.12 * y_range)
+  res
+}
+
+make_kw_plot <- function(df, metric_col, y_label, plot_title = "", legend_pos = "right") {
+  df_clean <- df[!is.na(df[[metric_col]]) & !is.na(df$Group), , drop = FALSE]
+  y_top    <- max(df_clean[[metric_col]], na.rm = TRUE)
+  y_range  <- diff(range(df_clean[[metric_col]], na.rm = TRUE))
+  if (y_range == 0) y_range <- 1
+  pw_df    <- run_pairwise_kw(df_clean, metric_col, cmp_list)
+  is_right <- identical(legend_pos, "right")
+
+  ggplot(df_clean, aes(x = Group, y = .data[[metric_col]], fill = Group)) +
+    geom_boxplot(outlier.shape = NA, width = 0.6, linewidth = 0.3) +
+    geom_jitter(width = 0.15, alpha = 0.7, size = 2, stroke = 0) +
+    theme_classic(base_size = 12) +
+    scale_fill_manual(
+      name = "Group",
+      values = group_colors,
+      breaks = group_levels,
+      labels = group_labels[group_levels]
+    ) +
+    scale_x_discrete(labels = group_labels) +
+    labs(title = plot_title, x = "", y = y_label) +
+    stat_compare_means(
+      method = "kruskal.test",
+      label = "p.format",
+      label.y = y_top + 0.15 * y_range,
+      size = 3
+    ) +
+    stat_pvalue_manual(
+      pw_df,
+      label = "label",
+      xmin = "group1",
+      xmax = "group2",
+      y.position = "y.position",
+      tip.length = 0.01,
+      size = 3
+    ) +
+    expand_limits(y = max(pw_df$y.position, na.rm = TRUE) + 0.12 * y_range) +
+    theme(
+      legend.position = legend_pos,
+      legend.direction = if (is_right) "vertical" else "horizontal",
+      legend.justification = "center",
+      legend.box = if (is_right) "vertical" else "horizontal",
+      legend.title = element_text(face = "bold", size = 10),
+      legend.text = element_text(face = "bold", size = if (is_right) 14 else 10),
+      plot.margin = margin(t = if (is_right) 10 else 30, r = 14, b = 10, l = 10),
+      axis.text.x = element_blank(),
+      axis.ticks.x = element_blank(),
+      axis.line.x = element_blank(),
+      axis.title.x = element_blank(),
+      axis.title.y = element_text(face = "bold"),
+      axis.text.y = element_text(face = "bold"),
+      plot.title = element_text(hjust = 0.5, face = "bold", size = if (nzchar(plot_title)) 16 else 12)
+    )
+}
+
+plot_shannon_kw  <- make_kw_plot(richness_df, "Shannon", "Shannon Diversity Index", plot_title = "Shannon")
+plot_pielou_kw   <- make_kw_plot(richness_df, "Pielou_Evenness", "Pielou's Evenness", plot_title = "Pielou")
+plot_observed_kw <- make_kw_plot(richness_df, "Observed", "Observed Features (Richness)", plot_title = "Observed Features")
+
+print(plot_shannon_kw)
+print(plot_pielou_kw)
+print(plot_observed_kw)
+
+ggsave(file.path(out_dir, "alpha_shannon_kw.png"), plot_shannon_kw, width = 7, height = 6, dpi = 300)
+ggsave(file.path(out_dir, "alpha_pielou_kw.png"), plot_pielou_kw, width = 7, height = 6, dpi = 300)
+ggsave(file.path(out_dir, "alpha_observed_kw.png"), plot_observed_kw, width = 7, height = 6, dpi = 300)
+
+########################  BETA DIVERSITY ANALYSIS  ############################
+
+#### Using QIIME2 Distance Artifacts ####
+
+run_pairwise_permanova <- function(dist_mat, meta_df, permutations = 999) {
+  grps <- levels(droplevels(meta_df$Group))
+  res_list <- list()
+  if (length(grps) > 1) {
+    for (i in seq_len(length(grps) - 1)) {
+      for (j in seq(from = i + 1, to = length(grps))) {
+        g1 <- grps[i]
+        g2 <- grps[j]
+        idx <- which(as.character(meta_df$Group) %in% c(g1, g2))
+        d_sub <- as.dist(dist_mat[idx, idx, drop = FALSE])
+        m_sub <- meta_df[idx, , drop = FALSE]
+        m_sub$Group <- droplevels(m_sub$Group)
+        res_list[[paste0(g1, "_vs_", g2)]] <- adonis2(d_sub ~ Group, data = m_sub, permutations = permutations)
+      }
+    }
+  }
+  res_list
+}
+
+####### Jaccard #######
+
+jaccard_qza_path <- "results/jaccard-distance.DR.qza"
+permutations     <- 999
+flip_axis_2      <- TRUE
+
+if (file.exists(jaccard_qza_path)) {
+  jac_mat  <- as.matrix(read_qza(jaccard_qza_path)$data)
+  common_j <- intersect(rownames(jac_mat), metadata_clean$sample_id)
+  jac_mat  <- jac_mat[common_j, common_j, drop = FALSE]
+  jac_dist <- as.dist(jac_mat)
+
+  meta_j <- metadata_clean[match(common_j, metadata_clean$sample_id), , drop = FALSE]
+  rownames(meta_j) <- meta_j$sample_id
+
+  # Global and pairwise PERMANOVA on Jaccard distances
+  print(adonis2(jac_dist ~ Group, data = meta_j, permutations = permutations))
+  print(run_pairwise_permanova(jac_mat, meta_j, permutations))
+
+  # PCoA via capscale and Jaccard ordination plot
+  pcoa_j <- vegan::capscale(jac_dist ~ 1)
+  pos_j  <- pcoa_j$CA$eig[pcoa_j$CA$eig > 0]
+  pct_j1 <- sprintf("%.1f%%", 100 * pcoa_j$CA$eig[1] / sum(pos_j))
+  pct_j2 <- sprintf("%.1f%%", 100 * pcoa_j$CA$eig[2] / sum(pos_j))
+
+  pcoa_j_df <- as.data.frame(pcoa_j$CA$u) %>%
+    rownames_to_column("sample_name") %>%
+    select(sample_name, MDS1, MDS2) %>%
+    mutate(sample_name = as.character(sample_name))
+  if (isTRUE(flip_axis_2)) pcoa_j_df$MDS2 <- -pcoa_j_df$MDS2
+
+  combined_j <- left_join(pcoa_j_df, meta_j, by = c("sample_name" = "sample_id"))
+
+  p_jac_pcoa <- ggplot(combined_j, aes(x = MDS1, y = MDS2)) +
+    geom_point(aes(color = Group, fill = Group), shape = 21, size = 2, stroke = 0.6) +
+    stat_ellipse(aes(color = Group, fill = Group), geom = "polygon", level = 0.95, alpha = 0.18, linewidth = 0.6, show.legend = FALSE) +
+    labs(
+      title = "Jaccard Dissimilarity",
+      x = paste0("Axis 1 [", pct_j1, "]"),
+      y = paste0("Axis 2 [", pct_j2, "]")
+    ) +
+    scale_color_manual(values = group_colors, breaks = group_levels, labels = group_labels[group_levels]) +
+    scale_fill_manual(name = "Group", values = group_colors, breaks = group_levels, labels = group_labels[group_levels]) +
+    theme_classic(base_size = 16) +
+    theme(
+      aspect.ratio = 1,
+      plot.title = element_text(face = "bold", size = 18, hjust = 0.5),
+      plot.tag = element_text(face = "bold", size = 22),
+      plot.tag.position = c(0.02, 0.98),
+      axis.title = element_text(face = "bold", size = 12),
+      axis.text.x = element_text(face = "bold", size = 10),
+      axis.text.y = element_text(face = "bold", size = 10),
+      axis.line = element_line(colour = "black", linewidth = 0.6),
+      legend.title = element_blank(),
+      legend.text = element_text(face = "bold", size = 18),
+      legend.key = element_blank(),
+      legend.background = element_blank(),
+      legend.position = "right",
+      panel.grid = element_blank()
+    ) +
+    guides(color = guide_legend(override.aes = list(shape = 21, size = 4, stroke = 0.8, color = "black"))) +
+    coord_equal()
+
+  print(p_jac_pcoa)
+  ggsave(file.path(out_dir, "jaccard_pcoa.png"), p_jac_pcoa, width = 6, height = 5, dpi = 300)
+}
+
+####### Weighted UniFrac #######
+
+wunifrac_qza_path <- "results/weighted-unifrac-distance.DR.qza"
+permutations      <- 999
+flip_axis_2       <- TRUE
+
+if (file.exists(wunifrac_qza_path)) {
+  wu_mat    <- as.matrix(read_qza(wunifrac_qza_path)$data)
+  common_wu <- intersect(rownames(wu_mat), metadata_clean$sample_id)
+  wu_mat    <- wu_mat[common_wu, common_wu, drop = FALSE]
+  wu_dist   <- as.dist(wu_mat)
+
+  meta_wu <- metadata_clean[match(common_wu, metadata_clean$sample_id), , drop = FALSE]
+  rownames(meta_wu) <- meta_wu$sample_id
+
+  # Global and pairwise PERMANOVA on Weighted UniFrac distances
+  print(adonis2(wu_dist ~ Group, data = meta_wu, permutations = permutations))
+  print(run_pairwise_permanova(wu_mat, meta_wu, permutations))
+
+  # PCoA via capscale and Weighted UniFrac ordination plot
+  pcoa_wu <- vegan::capscale(wu_mat ~ 1)
+  pos_wu  <- pcoa_wu$CA$eig[pcoa_wu$CA$eig > 0]
+  pct_wu1 <- sprintf("%.1f%%", 100 * pcoa_wu$CA$eig[1] / sum(pos_wu))
+  pct_wu2 <- sprintf("%.1f%%", 100 * pcoa_wu$CA$eig[2] / sum(pos_wu))
+
+  pcoa_wu_df <- as.data.frame(pcoa_wu$CA$u) %>%
+    rownames_to_column("sample_name") %>%
+    select(sample_name, MDS1, MDS2) %>%
+    mutate(sample_name = as.character(sample_name))
+  if (isTRUE(flip_axis_2)) pcoa_wu_df$MDS2 <- -pcoa_wu_df$MDS2
+
+  combined_wu <- left_join(pcoa_wu_df, meta_wu, by = c("sample_name" = "sample_id"))
+
+  p_wu_pcoa <- ggplot(combined_wu, aes(x = MDS1, y = MDS2)) +
+    geom_point(aes(color = Group, fill = Group), shape = 21, size = 2.5, stroke = 0.6) +
+    stat_ellipse(aes(color = Group, fill = Group), geom = "polygon", level = 0.95, alpha = 0.18, linewidth = 0.6, show.legend = FALSE) +
+    labs(
+      title = "Weighted UniFrac",
+      x = paste0("Axis 1 [", pct_wu1, "]"),
+      y = paste0("Axis 2 [", pct_wu2, "]")
+    ) +
+    scale_color_manual(values = group_colors, breaks = group_levels, labels = group_labels[group_levels]) +
+    scale_fill_manual(name = "Group", values = group_colors, breaks = group_levels, labels = group_labels[group_levels]) +
+    theme_classic(base_size = 12) +
+    theme(
+      aspect.ratio = 1,
+      plot.title = element_text(face = "bold", size = 18, hjust = 0.5),
+      axis.title = element_text(face = "bold", size = 12),
+      axis.text = element_text(face = "bold", size = 10),
+      legend.text = element_text(face = "bold", size = 18),
+      legend.title = element_blank(),
+      legend.position = "right"
+    ) +
+    guides(fill = guide_legend(override.aes = list(size = 4, alpha = 1)), color = "none")
+
+  print(p_wu_pcoa)
+  ggsave(file.path(out_dir, "weighted_unifrac_pcoa.png"), p_wu_pcoa, width = 6, height = 5, dpi = 300)
+}
+
+####### Bray Curtis #######
+
+bray_qza_path <- "results/braycurtis-distance.DR.qza"
+permutations  <- 999
+flip_axis_2   <- TRUE
+
+if (file.exists(bray_qza_path)) {
+  bray_mat  <- as.matrix(read_qza(bray_qza_path)$data)
+  common_bc <- intersect(rownames(bray_mat), metadata_clean$sample_id)
+  bray_mat  <- bray_mat[common_bc, common_bc, drop = FALSE]
+  bray_dist <- as.dist(bray_mat)
+
+  meta_bc <- metadata_clean[match(common_bc, metadata_clean$sample_id), , drop = FALSE]
+  rownames(meta_bc) <- meta_bc$sample_id
+
+  # Global and pairwise PERMANOVA on Bray-Curtis distances
+  print(adonis2(bray_dist ~ Group, data = meta_bc, permutations = permutations))
+  print(run_pairwise_permanova(bray_mat, meta_bc, permutations))
+
+  # Classical MDS (PCoA) and Bray-Curtis ordination plot
+  pcoa_bc <- cmdscale(bray_mat, eig = TRUE, k = 2)
+  pos_bc  <- pcoa_bc$eig[pcoa_bc$eig > 0]
+  pct_bc1 <- round(pcoa_bc$eig[1] / sum(pos_bc) * 100, 2)
+  pct_bc2 <- round(pcoa_bc$eig[2] / sum(pos_bc) * 100, 2)
+
+  pcoa_bc_df <- as.data.frame(pcoa_bc$points) %>%
+    rownames_to_column("sample_id")
+  if (isTRUE(flip_axis_2)) pcoa_bc_df$V2 <- pcoa_bc_df$V2 * -1
+  combined_bc <- left_join(meta_bc, pcoa_bc_df, by = "sample_id")
+
+  p_bray_pcoa <- ggplot(combined_bc, aes(x = V1, y = V2)) +
+    geom_point(aes(color = Group, fill = Group), shape = 21, size = 2.5, stroke = 0.6) +
+    stat_ellipse(aes(color = Group, fill = Group), geom = "polygon", level = 0.95, alpha = 0.18, linewidth = 0.6, show.legend = FALSE) +
+    labs(
+      title = "Bray Curtis",
+      x = paste0("Axis 1 [", pct_bc1, "%]"),
+      y = paste0("Axis 2 [", pct_bc2, "%]")
+    ) +
+    scale_color_manual(values = group_colors, breaks = group_levels, labels = group_labels[group_levels]) +
+    scale_fill_manual(name = "Group", values = group_colors, breaks = group_levels, labels = group_labels[group_levels]) +
+    theme_classic(base_size = 12) +
+    theme(
+      aspect.ratio = 1,
+      plot.title = element_text(face = "bold", size = 18, hjust = 0.5),
+      plot.tag = element_text(face = "bold", size = 18),
+      axis.title = element_text(face = "bold", size = 12),
+      axis.text = element_text(face = "bold", size = 10),
+      axis.line = element_line(colour = "black", linewidth = 0.6),
+      legend.title = element_blank(),
+      legend.text = element_text(face = "bold", size = 18),
+      legend.key = element_blank(),
+      legend.background = element_blank(),
+      legend.position = "right",
+      legend.direction = "vertical",
+      panel.grid = element_blank()
+    ) +
+    guides(fill = guide_legend(override.aes = list(size = 4, alpha = 1)), color = "none") +
+    coord_equal()
+
+  print(p_bray_pcoa)
+  ggsave(file.path(out_dir, "bray_curtis_pcoa.png"), p_bray_pcoa, width = 6, height = 5, dpi = 300)
+}
+
+#################### PRESENCE/ABSENCE ENGRAFTMENT ##############################
+
+# Load donor-recipient pairing metadata and define recipient groups
+donor_rec_meta_path <- "metadata/sample-metadata-donor-recipient.tsv"
+recipient_groups    <- c("Indo-Immigrant", "Indo-Canadian")
+
+recipient_colors <- c(
+  "Indo-Immigrant" = rgb(191 / 255, 64 / 255, 191 / 255),
+  "Indo-Canadian"  = rgb(242 / 255, 80 / 255, 34 / 255)
+)
+
+donor_rec_meta <- read.delim(
+  file = donor_rec_meta_path,
+  sep = "\t",
+  header = TRUE,
+  check.names = FALSE,
+  stringsAsFactors = FALSE
+) %>%
+  normalize_sample_id_col()
+
+donor_col <- intersect(c("DonorSampleID", "donor_sample_id", "DonorID", "donor_id"), colnames(donor_rec_meta))[1]
+donor_rec_meta <- donor_rec_meta %>%
+  mutate(
+    SampleID = sample_id,
+    DonorSampleID = if (!is.na(donor_col)) trimws(as.character(.data[[donor_col]])) else NA_character_,
+    Group = trimws(as.character(Group))
+  )
+
+# Compute presence/absence proportional engraftment (fraction of donor taxa
+# present in the matched recipient)
+compute_proportional_engraftment <- function(count_mat, meta_df, level_label) {
+  pa_df <- as.data.frame(apply(count_mat, 2, function(x) as.numeric(as.numeric(x) > 0)))
+  rownames(pa_df) <- rownames(count_mat)
+
+  rec_df <- meta_df %>% filter(Group %in% recipient_groups)
+  out_list <- vector("list", nrow(rec_df))
+
+  for (i in seq_len(nrow(rec_df))) {
+    rec_id   <- rec_df$SampleID[i]
+    donor_id <- rec_df$DonorSampleID[i]
+    grp      <- rec_df$Group[i]
+
+    if (is.na(rec_id) || is.na(donor_id) || rec_id == "" || donor_id == "") next
+    if (!(rec_id %in% colnames(pa_df)) || !(donor_id %in% colnames(pa_df))) next
+
+    d_vec <- pa_df[[donor_id]]
+    r_vec <- pa_df[[rec_id]]
+    tot_d <- sum(d_vec == 1, na.rm = TRUE)
+    sh_f  <- sum(d_vec == 1 & r_vec == 1, na.rm = TRUE)
+
+    out_list[[i]] <- data.frame(
+      TaxonomicLevel = level_label,
+      RecipientID = rec_id,
+      DonorID = donor_id,
+      Group = grp,
+      SharedFeatures = sh_f,
+      TotalDonorFeatures = tot_d,
+      ProportionalEngraftment = if (tot_d > 0) sh_f / tot_d else NA_real_,
+      stringsAsFactors = FALSE
+    )
+  }
+
+  bind_rows(out_list) %>%
+    mutate(Group = factor(Group, levels = recipient_groups))
+}
+
+# Collapsed taxonomic table paths for Phylum (L2), Genus (L6), and Species (L7)
+l2_table_path <- "results/feature-table-L2.tsv"
+l6_table_path <- "results/feature-table-L6.tsv"
+l7_table_path <- "results/feature-table-L7.tsv"
+
+engraft_list <- list()
+
+####### Phyla Level Engraftment (L2) #######
+
+if (file.exists(l2_table_path)) {
+  otu_table_phyla <- read.table(
+    file = l2_table_path,
+    header = TRUE,
+    sep = "\t",
+    comment.char = "",
+    row.names = 1,
+    check.names = FALSE
+  )
+  engraftment_results_phyla <- compute_proportional_engraftment(otu_table_phyla, donor_rec_meta, "Phyla Level (L2)")
+  print(engraftment_results_phyla)
+  engraft_list[["L2"]] <- engraftment_results_phyla
+
+  p_engraft_phyla <- ggplot(engraftment_results_phyla, aes(x = Group, y = ProportionalEngraftment, fill = Group)) +
+    geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(width = 0.2, size = 3, aes(color = Group)) +
+    labs(
+      title = "Phyla Level Engraftment",
+      x = "",
+      y = "Proportion of microbiota"
+    ) +
+    scale_fill_manual(values = recipient_colors, drop = FALSE) +
+    scale_color_manual(values = recipient_colors, drop = FALSE) +
+    theme_classic() +
+    theme(
+      axis.title = element_text(size = 12, face = "bold"),
+      axis.text = element_text(size = 11),
+      legend.position = "none"
+    )
+  print(p_engraft_phyla)
+  ggsave(file.path(out_dir, "engraftment_phyla_L2.png"), p_engraft_phyla, width = 5, height = 5, dpi = 300)
+}
+
+####### Genus Engraftment (L6) #######
+
+if (file.exists(l6_table_path)) {
+  otu_table_genus <- read.table(
+    file = l6_table_path,
+    header = TRUE,
+    sep = "\t",
+    comment.char = "",
+    row.names = 1,
+    check.names = FALSE
+  )
+  engraftment_results_genus <- compute_proportional_engraftment(otu_table_genus, donor_rec_meta, "Genus (L6)")
+  print(engraftment_results_genus)
+  engraft_list[["L6"]] <- engraftment_results_genus
+
+  p_engraft_genus <- ggplot(engraftment_results_genus, aes(x = Group, y = ProportionalEngraftment, fill = Group)) +
+    geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(width = 0.2, size = 3, aes(color = Group)) +
+    labs(
+      title = "Genus Engraftment",
+      x = "",
+      y = "Proportion of microbiota"
+    ) +
+    scale_fill_manual(values = recipient_colors, drop = FALSE) +
+    scale_color_manual(values = recipient_colors, drop = FALSE) +
+    theme_classic() +
+    theme(
+      axis.title = element_text(size = 12, face = "bold"),
+      axis.text = element_text(size = 11),
+      legend.position = "none"
+    )
+  print(p_engraft_genus)
+  ggsave(file.path(out_dir, "engraftment_genus_L6.png"), p_engraft_genus, width = 5, height = 5, dpi = 300)
+}
+
+####### Species Level Engraftment (L7) #######
+
+if (file.exists(l7_table_path)) {
+  otu_table_l7 <- read.table(
+    file = l7_table_path,
+    header = TRUE,
+    sep = "\t",
+    comment.char = "",
+    row.names = 1,
+    skip = 1,
+    check.names = FALSE
+  )
+  engraftment_results <- compute_proportional_engraftment(otu_table_l7, donor_rec_meta, "Species Level (L7)")
+  print(engraftment_results)
+  engraft_list[["L7"]] <- engraftment_results
+
+  p_engraft_species <- ggplot(engraftment_results, aes(x = Group, y = ProportionalEngraftment, fill = Group)) +
+    geom_boxplot(alpha = 0.5, outlier.shape = NA) +
+    geom_jitter(width = 0.2, size = 3, aes(color = Group)) +
+    labs(
+      title = "Species Level Engraftment",
+      x = "",
+      y = "Proportion of microbiota"
+    ) +
+    scale_fill_manual(values = recipient_colors, drop = FALSE) +
+    scale_color_manual(values = recipient_colors, drop = FALSE) +
+    theme_classic() +
+    theme(
+      axis.title = element_text(size = 12, face = "bold"),
+      axis.text = element_text(size = 11),
+      legend.position = "none"
+    )
+  print(p_engraft_species)
+  ggsave(file.path(out_dir, "engraftment_species_L7.png"), p_engraft_species, width = 5, height = 5, dpi = 300)
+}
+
+if (length(engraft_list) > 0) {
+  engraft_all <- bind_rows(engraft_list)
+  write.csv(engraft_all, file.path(out_dir, "engraftment_phyla_genus_species.csv"), row.names = FALSE)
+}
+
+########################### PICRUST2 ANALYSIS ##################################
+
+pathway_abun_path   <- "results/picrust2_out/pathways_out/path_abun_unstrat.tsv"
+fdr_cutoff          <- 0.05
+top_n_pathways      <- 10
+use_top_significant <- FALSE
+
+recipient_fill_colors <- c(
+  "Indo-Immigrant" = "lightgreen",
+  "Indo-Canadian"  = "lightgoldenrod"
+)
+
+curated_pathways <- c(
+  "PWY-5345", "PWY-5837", "PWY-5838", "PWY-5840", "PWY-5861",
+  "PWY-5863", "PWY-5897", "PWY-5898", "PWY-5899", "PWY-6470"
+)
+
+pathway_labels <- c(
+  "PWY-5345" = "L-methionine biosynthesis II",
+  "PWY-5837" = "2-carboxy-1,4-naphthoquinol biosynthesis",
+  "PWY-5838" = "Menaquinol-8 biosynthesis I",
+  "PWY-5840" = "Menaquinol-7 biosynthesis",
+  "PWY-5861" = "Demethylmenaquinol-8 biosynthesis I",
+  "PWY-5863" = "Phylloquinol biosynthesis",
+  "PWY-5897" = "Menaquinol-11 biosynthesis",
+  "PWY-5898" = "Menaquinol-12 biosynthesis",
+  "PWY-5899" = "Menaquinol-13 biosynthesis",
+  "PWY-6470" = "Peptidoglycan biosynthesis V (beta-lactam resistance)"
+)
+
+if (file.exists(pathway_abun_path)) {
+  # Load unstratified PICRUSt2 pathway abundances and join metadata
+  pathway_table <- read.delim(
+    file = pathway_abun_path,
+    header = TRUE,
+    sep = "\t",
+    row.names = 1,
+    check.names = FALSE,
+    stringsAsFactors = FALSE
+  )
+
+  pathway_table_t <- as.data.frame(t(pathway_table), check.names = FALSE)
+  pathway_table_t$SampleID <- as.character(rownames(pathway_table_t))
+
+  merged_data <- inner_join(donor_rec_meta, pathway_table_t, by = "SampleID")
+  meta_cols <- intersect(
+    colnames(donor_rec_meta),
+    c("SampleID", "sample_id", "sample-id", "sample.id", "sample_name",
+      "#SampleID", "X.SampleID", "Group", "DonorSampleID", "donor_sample_id",
+      "DonorID", "donor_id")
+  )
+
+  recipients <- merged_data %>%
+    filter(Group %in% recipient_groups) %>%
+    mutate(Group = factor(Group, levels = recipient_groups))
+
+  pathway_cols <- recipients %>%
+    select(-all_of(meta_cols)) %>%
+    select(where(is.numeric))
+
+  # Wilcoxon rank-sum tests with FDR correction across pathways
+  results_df <- map_dfr(names(pathway_cols), function(pathway) {
+    df <- recipients %>%
+      select(Group, all_of(pathway)) %>%
+      rename(Value = all_of(pathway))
+
+    if (length(unique(na.omit(df$Value))) <= 1) return(NULL)
+    test <- suppressWarnings(wilcox.test(Value ~ Group, data = df))
+    tibble(Pathway = pathway, p.value = test$p.value)
+  }) %>%
+    mutate(adj_p = p.adjust(p.value, method = "fdr")) %>%
+    arrange(adj_p)
+
+  significant_pathways <- results_df %>%
+    filter(!is.na(adj_p), adj_p < fdr_cutoff)
+
+  print(significant_pathways)
+  write.csv(significant_pathways, file.path(out_dir, "significant_pathways.csv"), row.names = FALSE)
+
+  # Select top or curated pathways and plot comparisons between recipient groups
+  selected_pathways <- if (isTRUE(use_top_significant)) {
+    significant_pathways %>% slice_min(adj_p, n = top_n_pathways) %>% pull(Pathway)
+  } else {
+    intersect(curated_pathways, colnames(recipients))
+  }
+
+  if (length(selected_pathways) > 0) {
+    plot_data <- recipients %>%
+      select(SampleID, Group, all_of(selected_pathways)) %>%
+      pivot_longer(
+        cols = all_of(selected_pathways),
+        names_to = "PathwayID",
+        values_to = "Abundance"
+      ) %>%
+      mutate(
+        Pathway = ifelse(PathwayID %in% names(pathway_labels), pathway_labels[PathwayID], PathwayID)
+      )
+
+    p_pathways <- ggplot(plot_data, aes(x = Group, y = Abundance, fill = Group)) +
+      geom_boxplot(outlier.shape = NA) +
+      geom_jitter(width = 0.2, size = 1.5, alpha = 0.6) +
+      facet_wrap(~ Pathway, scales = "free_y", ncol = 2) +
+      scale_fill_manual(values = recipient_fill_colors, drop = FALSE) +
+      labs(
+        title = "Top Differentially Abundant Pathways Between Recipient Groups",
+        x = "Group",
+        y = "Predicted Pathway Abundance"
+      ) +
+      theme_classic() +
+      theme(
+        strip.text = element_text(size = 8, face = "bold"),
+        axis.text.x = element_text(angle = 45, hjust = 1, size = 10),
+        axis.title = element_text(size = 12, face = "bold"),
+        legend.title = element_text(size = 10),
+        legend.text = element_text(size = 10)
+      )
+
+    print(p_pathways)
+    ggsave(file.path(out_dir, "picrust2_top_pathways.png"), p_pathways, width = 8, height = 10, dpi = 300)
+  }
+}
