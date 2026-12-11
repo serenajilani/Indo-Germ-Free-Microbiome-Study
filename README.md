@@ -1,5 +1,5 @@
 # Indo-Germ-Free-Microbiome-Study
-This study aimed to assess the impact of the Indo-Immigrant vs Indo-Canadian gut microbiome on susceptibility to inflammatory bowel disease. 
+We investigated how the gut microbiomes of Indo-Immigrants and Indo-Canadians differ in their impact on susceptibility to inflammatory bowel disease (IBD), while evaluating microbial engraftment in a germ-free mouse fecal microbiota transplantation (FMT) model.
 # 16S rRNA Amplicon & Downstream Microbiome Analysis Pipeline
 
 Reproducible QIIME 2 (v2024.10) and R (phyloseq, vegan, ggpubr) workflow for 16S rRNA gene sequencing analysis, alpha and beta diversity testing, donor-recipient engraftment quantification, and PICRUSt2 functional pathway analysis.
