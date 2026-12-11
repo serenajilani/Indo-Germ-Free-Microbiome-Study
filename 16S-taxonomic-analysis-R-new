@@ -106,7 +106,7 @@ tax.clean <- data.frame(
 tax.clean[is.na(tax.clean)] <- ""
 tax.clean[tax.clean == "__"] <- ""
 
-# Fill missing lower ranks with "Unclassified <parent>" and format species names
+# Format species names
 for (i in seq_len(nrow(tax.clean))) {
   if (tax.clean$Species[i] != "") {
     tax.clean$Species[i] <- paste(tax.clean$Genus[i], tax.clean$Species[i], sep = " ")
@@ -171,7 +171,7 @@ richness_df$Group <- factor(trimws(richness_df$Group), levels = group_levels)
 
 write.csv(richness_df, file.path(out_dir, "alpha_diversity_metrics.csv"), row.names = FALSE)
 
-# Pairwise Kruskal-Wallis comparisons with BH adjustment and alpha diversity plots
+# Pairwise Kruskal-Wallis comparisons with alpha diversity plots
 cmp_list <- list(
   c("Indo-Immigrant Donor", "Indo-Immigrant"),
   c("Indo-Canadian Donor",  "Indo-Canadian"),
@@ -267,7 +267,7 @@ ggsave(file.path(out_dir, "alpha_observed_kw.png"), plot_observed_kw, width = 7,
 
 ########################  BETA DIVERSITY ANALYSIS  ############################
 
-#### Using QIIME2 Distance Artifacts ####
+#### Using QIIME2 Artifacts ####
 
 run_pairwise_permanova <- function(dist_mat, meta_df, permutations = 999) {
   grps <- levels(droplevels(meta_df$Group))
